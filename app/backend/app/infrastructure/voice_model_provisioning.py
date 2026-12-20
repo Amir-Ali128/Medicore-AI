@@ -7,12 +7,13 @@ never create a readiness marker. A process/file lock protects shared deployments
 from __future__ import annotations
 
 import asyncio
-import fcntl
+from contextlib import contextmanager
+import os
 import hashlib
 import json
 import logging
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from urllib.request import urlopen
 
 from app.domain.voice_model_assets import (
@@ -22,6 +23,7 @@ from app.domain.voice_model_assets import (
 logger = logging.getLogger(__name__)
 PREPARATION_TIMEOUT_SECONDS = 180.0
 CHUNK_BYTES = 1024 * 1024
+_WINDOWS = os.name == 'nt'
 
 
 class VoicePreparationError(Exception):
@@ -64,21 +66,57 @@ def _download(name: str, destination: Path, size: int, digest: str, *, deadline:
         temporary.unlink(missing_ok=True)
 
 
-def prepare_bundled_voice_model(directory: Path | None = None) -> str:
+@contextmanager
+def _model_file_lock(path: Path):
+    """Cross-process lock for both Windows and POSIX model provisioning."""
+    with path.open('a+b') as lock:
+        if _WINDOWS:
+            import msvcrt
+            # Windows locks a byte range, starting at the current file offset.
+            lock.seek(0, os.SEEK_END)
+            if lock.tell() == 0:
+                lock.write(b'\0')
+                lock.flush()
+            lock.seek(0)
+            deadline = monotonic() + PREPARATION_TIMEOUT_SECONDS
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if monotonic() >= deadline:
+                        raise VoicePreparationError() from None
+                    sleep(0.1)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def prepare_bundled_voice_model(directory: Path | None = None, *, allow_download: bool = True) -> str:
     """Only call from process preparation/build, never from a transcription route."""
     from app.domain.clinical_voice import recognizer
     root = directory if directory is not None else BUNDLED_MODEL_DIR
     try:
         root.mkdir(parents=True, exist_ok=True)
         if root.is_symlink(): raise VoicePreparationError()
-        with (root / '.prepare.lock').open('a') as lock:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        with _model_file_lock(root / '.prepare.lock'):
             deadline = monotonic() + PREPARATION_TIMEOUT_SECONDS
             marker = root / READY_FILE
             marker.unlink(missing_ok=True)
             for name, (size, digest) in MODEL_FILES.items():
                 target = root / name
                 if not _valid_file(target, size, digest):
+                    if not allow_download:
+                        raise VoicePreparationError()
                     _download(name, target, size, digest, deadline=deadline)
                 if not _valid_file(target, size, digest): raise VoicePreparationError()
             # Multilingual support and local CPU/int8 loading must succeed before ready.
@@ -95,11 +133,17 @@ def prepare_bundled_voice_model(directory: Path | None = None) -> str:
 async def prepare_offline_voice() -> str:
     from app.core.config import get_settings
     from app.domain.clinical_voice import recognizer
-    configured = get_settings().clinical_voice_model_path
+    settings = get_settings()
+    configured = settings.clinical_voice_model_path
     if configured is not None:
         await asyncio.to_thread(recognizer.prepare, configured)
         return 'operator-local-model'
-    await asyncio.to_thread(prepare_bundled_voice_model)
+    if getattr(settings, 'local_only', False):
+        # A local-only backend must never fetch software at startup. Missing
+        # voice assets degrade the optional voice feature, not clinical text.
+        await asyncio.to_thread(prepare_bundled_voice_model, allow_download=False)
+    else:
+        await asyncio.to_thread(prepare_bundled_voice_model)
     return 'bundled-multilingual-tiny'
 
 
