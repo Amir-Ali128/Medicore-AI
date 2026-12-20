@@ -19,6 +19,7 @@ from app.domain.lab_result_classification import parse_lab_observation, parse_so
 
 FAST_PDF_WARNING = "fast_pdf_local_parser_v1"
 ENABIZ_TABLE_WARNING = "enabiz_native_table_parser_v2"
+GENERIC_TABLE_WARNING = "generic_native_lab_table_v1"
 _MIN_TEXT_CHARS = 180
 _MIN_ENABIZ_ROWS = 3
 _MIN_GENERIC_ROWS = 5
@@ -257,6 +258,96 @@ def _extract_enabiz_table_rows(content: bytes) -> list[dict[str, Any]]:
         return []
 
 
+def _is_four_column_header(cells: list[Any]) -> bool:
+    """Accept only an explicitly labelled result/unit/reference table."""
+    return len(cells) == 4 and (
+        _fold(_clean_cell(cells[0])) in {"TETKIK", "TAHLIL", "TEST", "TEST ADI", "PARAMETRE"}
+        and _fold(_clean_cell(cells[1])) in {"SONUC", "DEGER"}
+        and _fold(_clean_cell(cells[2])) in {"BIRIM", "SONUC BIRIMI"}
+        and _fold(_clean_cell(cells[3])) in {"REFERANS", "REFERANS ARALIGI", "REFERANS DEGERI", "REFERANS DEGERLERI"}
+    )
+
+
+def _parse_four_column_table_data(table_data: list[list[Any]], *, page_number: int) -> list[dict[str, Any]] | None:
+    """Map an explicit four-column native table without guessing or skipping rows.
+
+    None denotes an incomplete/ambiguous table, not a successful partial read.
+    Preserve source values and units; existing classification handles references.
+    """
+    if not table_data or not _is_four_column_header(table_data[0]):
+        return None
+    result: list[dict[str, Any]] = []
+    for raw_row in table_data[1:]:
+        if len(raw_row) != 4:
+            return None
+        name, value, unit, reference = [_clean_cell(cell) for cell in raw_row]
+        if not any((name, value, unit, reference)):
+            continue
+        if not name or not value or not unit or not reference or _is_four_column_header(raw_row):
+            return None
+        normalized, comparator = _parse_numeric_value(value, unit)
+        # This first pass is for explicit numeric rows. Other formats need review
+        # and may be handled by the separate, existing extraction pipeline.
+        if normalized is None:
+            return None
+        ref_min, ref_max, ref_text = _parse_reference(reference, unit)
+        result.append({
+            "raw_parameter_name": name,
+            "raw_value": value,
+            "normalized_value": normalized if not comparator else None,
+            "unit": unit,
+            "reference_min": ref_min,
+            "reference_max": ref_max,
+            "reference_text": ref_text,
+            "source_page": page_number,
+            "value_type": "censored" if comparator else "numeric",
+            "needs_review": bool(comparator) or (ref_min is None and ref_max is None),
+            "confidence": 0.95,
+        })
+    return result or None
+
+
+def _extract_four_column_table_rows(content: bytes) -> list[dict[str, Any]] | None:
+    """Read native grid geometry locally; no AI or network call."""
+    try:
+        import pymupdf
+        rows: list[dict[str, Any]] = []
+        with pymupdf.open(stream=content, filetype="pdf") as document:
+            if document.needs_pass or not 1 <= document.page_count <= 20:
+                return None
+            for page_number, page in enumerate(document, start=1):
+                # Do not replace a page that may contain additional image-only results.
+                if page.get_images(full=True):
+                    return None
+                page_rows: list[dict[str, Any]] = []
+                for table in page.find_tables().tables:
+                    data = table.extract()
+                    if not data:
+                        continue
+                    # A five-column e-Nabız table on the same page belongs to
+                    # the existing extractor, not a partial four-column read.
+                    if _looks_like_table_header(data[0]):
+                        return None
+                    if not _is_four_column_header(data[0]):
+                        continue
+                    parsed = _parse_four_column_table_data(data, page_number=page_number)
+                    if parsed is None:
+                        return None
+                    page_rows.extend(parsed)
+                if not page_rows:
+                    return None
+                page_dates = extract_document_dates(page.get_text("text") or "")
+                for row in page_rows:
+                    row.update({key: value.isoformat() for key, value in page_dates.items()
+                                if key in {"event_date", "specimen_date", "result_date", "document_date"}})
+                rows.extend(page_rows)
+                if len(rows) > 5000:
+                    return None
+        return rows or None
+    except Exception:
+        return None
+
+
 def _canonical_rows(parsed_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for row in parsed_rows:
@@ -322,7 +413,7 @@ def try_fast_pdf_lab_case(
         return None
 
     text = _extract_text_fast(content)
-    if len(text.strip()) < _MIN_TEXT_CHARS:
+    if not text.strip():
         return None
 
     enabiz_like = _looks_like_enabiz(text, file_name)
@@ -343,6 +434,22 @@ def try_fast_pdf_lab_case(
         source_record_id=(str(source_record_id).strip()[:256] if source_record_id else None),
         integration_type=None,
     )
+
+    # Native four-column lab reports do not have the e-Nabız date column.
+    # Prefer explicit cell geometry to OCR or line-based extraction.
+    generic_rows = _extract_four_column_table_rows(content)
+    if generic_rows:
+        rows = _canonical_rows(generic_rows)
+        preserve_explicit_dates(rows)
+        return build_canonical_case(
+            source=source, rows=rows,
+            report_date=_first_document_date(rows),
+            warnings=[FAST_PDF_WARNING, GENERIC_TABLE_WARNING, f"local_parser_rows={len(rows)}"],
+            extraction_confidence=0.95, default_confidence=0.95,
+        )
+
+    if len(text.strip()) < _MIN_TEXT_CHARS:
+        return None
 
     # Standard selectable-text e-Nabiz exports are digitally generated tables.
     # Parse table geometry locally instead of sending the whole PDF to Astra.
