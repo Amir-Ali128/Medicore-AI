@@ -12,7 +12,7 @@ from functools import lru_cache
 from urllib.parse import quote_plus, urlsplit
 from typing import Literal
 
-from pydantic import Field, computed_field, model_validator
+from pydantic import Field, SecretStr, computed_field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -34,11 +34,14 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
 
     # Opt-in local AI profile; the ordinary cloud deployment remains unchanged.
-    ai_provider: Literal["cloud", "medgemma"] = "cloud"
+    ai_provider: Literal["cloud", "medgemma", "medgemma-hybrid"] = "cloud"
     local_only: bool = False
     local_llm_base_url: str = "http://127.0.0.1:9379/v1"
     local_llm_model: str = "medgemma-2-e4b"
     local_llm_timeout_seconds: float = Field(default=180.0, ge=5.0, le=600.0)
+    hybrid_worker_token: SecretStr | None = None
+    hybrid_job_timeout_seconds: float = Field(default=180.0, ge=15.0, le=300.0)
+    hybrid_max_pending: int = Field(default=1, ge=1, le=4)
 
     # Optional operator override; otherwise verified local assets prepared at startup.
     clinical_voice_model_path: str | None = None
@@ -159,10 +162,18 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _enforce_local_profile(self) -> Settings:
-        if not self.local_only and self.ai_provider != "medgemma":
+        hybrid = self.ai_provider == "medgemma-hybrid"
+        if not self.local_only and self.ai_provider != "medgemma" and not hybrid:
             return self
-        self.local_only = True
-        self.ai_provider = "medgemma"
+        if hybrid:
+            if self.local_only:
+                raise ValueError("Hybrid mode and LOCAL_ONLY cannot be combined.")
+            token = self.hybrid_worker_token.get_secret_value() if self.hybrid_worker_token else ""
+            if len(token) < 32 or any(ch.isspace() for ch in token):
+                raise ValueError("HYBRID_WORKER_TOKEN requires at least 32 non-whitespace characters.")
+        else:
+            self.local_only = True
+            self.ai_provider = "medgemma"
         from app.infrastructure.local_medgemma import validate_local_base_url
         validate_local_base_url(self.local_llm_base_url)
         if not self.local_llm_model.strip():
@@ -180,7 +191,7 @@ class Settings(BaseSettings):
         self.hbys_api_key = None
         self.hbys_individual_access = False
         db_host = urlsplit(self.database_url).hostname if self.database_url else self.postgres_host
-        if db_host not in {"localhost", "127.0.0.1", "::1"}:
+        if not hybrid and db_host not in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("Local mode requires a local PostgreSQL database; check DATABASE_URL/POSTGRES_HOST.")
         return self
 

@@ -192,13 +192,14 @@ def _build_case_payload(payload: SimpleCaseRequest) -> dict[str, Any]:
 
 async def interpret_simple_case(payload: SimpleCaseRequest) -> CaseAIInterpretation:
     settings = get_settings()
-    local_only = getattr(settings, "local_only", False)
-    model = settings.local_llm_model if local_only else (
+    hybrid = getattr(settings, "ai_provider", "") == "medgemma-hybrid"
+    medgemma_mode = getattr(settings, "local_only", False) or hybrid
+    model = settings.local_llm_model if medgemma_mode else (
         settings.claude_hypothesis_model
         or settings.claude_extraction_model
         or settings.claude_vision_model
     )
-    if not model or (not local_only and not settings.anthropic_api_key):
+    if not model or (not medgemma_mode and not settings.anthropic_api_key):
         raise RuntimeError("Anthropic klinik rapor modeli yapılandırılmamış.")
 
     if getattr(settings, 'report_consistency_enabled', False):
@@ -215,7 +216,7 @@ async def interpret_simple_case(payload: SimpleCaseRequest) -> CaseAIInterpretat
     prompt = json.dumps(case_payload, ensure_ascii=False, separators=(",", ":"))
     if len(prompt) > 160_000:
         raise RuntimeError("Vaka tek AI çağrısı sınırını aşıyor; sonuçlar sessizce kırpılmadı.")
-    client = None if local_only else AsyncAnthropic(api_key=settings.anthropic_api_key)
+    client = None if medgemma_mode else AsyncAnthropic(api_key=settings.anthropic_api_key)
 
     required_headings = (
         "KLİNİK ÖZET",
@@ -233,10 +234,17 @@ async def interpret_simple_case(payload: SimpleCaseRequest) -> CaseAIInterpretat
         if extra_instruction:
             user_text += "\n\n" + extra_instruction
 
-        if local_only:
+        if medgemma_mode:
             from app.infrastructure.local_medgemma import complete_text
 
             async def local_request(**safe_payload: Any):
+                if hybrid:
+                    from app.infrastructure.hybrid_broker import broker
+                    return await broker.submit(
+                        model=safe_payload["model"], system=safe_payload["system"],
+                        user_text=safe_payload["user_text"], max_tokens=safe_payload["max_tokens"],
+                        timeout=settings.hybrid_job_timeout_seconds, max_pending=settings.hybrid_max_pending,
+                    )
                 return await complete_text(
                     settings.local_llm_base_url,
                     model=safe_payload["model"],
