@@ -9,10 +9,10 @@ injectable source of truth.
 from __future__ import annotations
 
 from functools import lru_cache
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlsplit
 from typing import Literal
 
-from pydantic import Field, computed_field
+from pydantic import Field, computed_field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,6 +32,13 @@ class Settings(BaseSettings):
     debug: bool = False
     ai_privacy_mode: Literal["strict"] = "strict"
     api_v1_prefix: str = "/api/v1"
+
+    # Opt-in local AI profile; the ordinary cloud deployment remains unchanged.
+    ai_provider: Literal["cloud", "medgemma"] = "cloud"
+    local_only: bool = False
+    local_llm_base_url: str = "http://127.0.0.1:9379/v1"
+    local_llm_model: str = "medgemma-2-e4b"
+    local_llm_timeout_seconds: float = Field(default=180.0, ge=5.0, le=600.0)
 
     # Optional operator override; otherwise verified local assets prepared at startup.
     clinical_voice_model_path: str | None = None
@@ -149,6 +156,33 @@ class Settings(BaseSettings):
     onnx_concurrency_wait_seconds: float = Field(default=2.0, ge=0.05, le=30.0)
     onnx_intra_op_threads: int = Field(default=1, ge=1, le=16)
     onnx_inter_op_threads: int = Field(default=1, ge=1, le=16)
+
+    @model_validator(mode="after")
+    def _enforce_local_profile(self) -> Settings:
+        if not self.local_only and self.ai_provider != "medgemma":
+            return self
+        self.local_only = True
+        self.ai_provider = "medgemma"
+        from app.infrastructure.local_medgemma import validate_local_base_url
+        validate_local_base_url(self.local_llm_base_url)
+        if not self.local_llm_model.strip():
+            raise ValueError("LOCAL_LLM_MODEL must not be empty.")
+        # No fallback to hosted AI, including when an old .env has cloud keys.
+        self.anthropic_api_key = None
+        self.openai_api_key = None
+        self.gemini_api_key = None
+        self.openai_radiology_second_reader_enabled = False
+        self.gemini_radiology_third_reader_enabled = False
+        self.openai_lab_extraction_enabled = False
+        self.lab_cross_read_enabled = False
+        # Disable external hospital-system export in this local profile.
+        self.hbys_base_url = None
+        self.hbys_api_key = None
+        self.hbys_individual_access = False
+        db_host = urlsplit(self.database_url).hostname if self.database_url else self.postgres_host
+        if db_host not in {"localhost", "127.0.0.1", "::1"}:
+            raise ValueError("Local mode requires a local PostgreSQL database; check DATABASE_URL/POSTGRES_HOST.")
+        return self
 
     @staticmethod
     def _with_driver(url: str, driver: str) -> str:

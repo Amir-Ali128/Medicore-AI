@@ -192,12 +192,13 @@ def _build_case_payload(payload: SimpleCaseRequest) -> dict[str, Any]:
 
 async def interpret_simple_case(payload: SimpleCaseRequest) -> CaseAIInterpretation:
     settings = get_settings()
-    model = (
+    local_only = getattr(settings, "local_only", False)
+    model = settings.local_llm_model if local_only else (
         settings.claude_hypothesis_model
         or settings.claude_extraction_model
         or settings.claude_vision_model
     )
-    if not settings.anthropic_api_key or not model:
+    if not model or (not local_only and not settings.anthropic_api_key):
         raise RuntimeError("Anthropic klinik rapor modeli yapılandırılmamış.")
 
     if getattr(settings, 'report_consistency_enabled', False):
@@ -214,7 +215,7 @@ async def interpret_simple_case(payload: SimpleCaseRequest) -> CaseAIInterpretat
     prompt = json.dumps(case_payload, ensure_ascii=False, separators=(",", ":"))
     if len(prompt) > 160_000:
         raise RuntimeError("Vaka tek AI çağrısı sınırını aşıyor; sonuçlar sessizce kırpılmadı.")
-    client = AsyncAnthropic(api_key=settings.anthropic_api_key)
+    client = None if local_only else AsyncAnthropic(api_key=settings.anthropic_api_key)
 
     required_headings = (
         "KLİNİK ÖZET",
@@ -231,6 +232,28 @@ async def interpret_simple_case(payload: SimpleCaseRequest) -> CaseAIInterpretat
         user_text = prompt
         if extra_instruction:
             user_text += "\n\n" + extra_instruction
+
+        if local_only:
+            from app.infrastructure.local_medgemma import complete_text
+
+            async def local_request(**safe_payload: Any):
+                return await complete_text(
+                    settings.local_llm_base_url,
+                    model=safe_payload["model"],
+                    system=safe_payload["system"],
+                    user_text=safe_payload["user_text"],
+                    max_tokens=safe_payload["max_tokens"],
+                    timeout=settings.local_llm_timeout_seconds,
+                )
+
+            result = await privacy_call(
+                local_request, provider="MedGemma", call_site=__name__,
+                model=model,
+                max_tokens=min(token_budget, 2800),
+                system=_SYSTEM_PROMPT + ("\nconsistency_flags bayraklarını yorumunda dikkate al; işaretli değerleri kesin kabul etme. VERİ TUTARLILIK UYARILARI bölümünü yazma; bu bölüm sunucu tarafından eklenecek." if flags is not None else ""),
+                user_text=user_text,
+            )
+            return result.text, result.stop_reason
 
         response = await privacy_call(client.messages.create, provider='Anthropic', call_site=__name__,
             model=model,

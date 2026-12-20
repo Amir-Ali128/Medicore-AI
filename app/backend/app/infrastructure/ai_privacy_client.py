@@ -134,6 +134,10 @@ def _sanitize_payload(value: Any, counts: Counter, identifiers: Sequence[str], *
 
 
 async def privacy_call(operation: Callable[..., Awaitable[Any]], *, provider: str, call_site: str, **payload: Any) -> Any:
+    from app.core.config import get_settings
+    if getattr(get_settings(), "local_only", False) and provider != "MedGemma":
+        # Fail closed before materializing any patient payload or invoking an SDK.
+        raise PrivacyViolation()
     privacy=context.get(); counts=Counter(); blocked=True
     try:
         if privacy.loader is not None:
