@@ -570,9 +570,9 @@ def _ocr_tokens(image, *, allow_empty: bool = False):
     return tokens
 
 
-def _mask_image(image, known_identifiers: Sequence[str]):
+def _mask_image(image, known_identifiers: Sequence[str], *, allow_empty_ocr: bool = False):
     from PIL import ImageDraw
-    tokens=_ocr_tokens(image)
+    tokens=_ocr_tokens(image, allow_empty=True) if allow_empty_ocr else _ocr_tokens(image)
     # OCR returns line boxes. Join lines to detect a name wrapped across two boxes.
     ordered=sorted(tokens,key=lambda token:(round(token.y/max(token.height,1)),token.x))
     text=''; locations=[]
@@ -603,7 +603,7 @@ def _mask_image(image, known_identifiers: Sequence[str]):
     return image,dict(counts)
 
 
-def _sanitize_image(content: bytes, media_type: str, known_identifiers: Sequence[str]):
+def _sanitize_image(content: bytes, media_type: str, known_identifiers: Sequence[str], *, allow_empty_ocr: bool = False):
     from PIL import Image, ImageOps
     if media_type not in ('image/png','image/jpeg','image/webp'): raise PrivacyViolation()
     try:
@@ -618,7 +618,8 @@ def _sanitize_image(content: bytes, media_type: str, known_identifiers: Sequence
             else:
                 image=oriented.convert('RGB')
             del oriented
-        image,counts=_mask_image(image,known_identifiers)
+        image,counts=(_mask_image(image,known_identifiers,allow_empty_ocr=True)
+                      if allow_empty_ocr else _mask_image(image,known_identifiers))
         output=io.BytesIO()
         # Preserve declared format, but never copy original info/EXIF/ICC metadata.
         image.info.clear()

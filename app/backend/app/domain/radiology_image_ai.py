@@ -198,12 +198,13 @@ async def review_radiology_image(
         return None
 
     settings = get_settings()
-    model = (
+    local_mode = getattr(settings, "local_only", False)
+    model = settings.local_llm_model if local_mode else (
         settings.claude_vision_model
         or settings.claude_hypothesis_model
         or settings.claude_extraction_model
     )
-    if not settings.anthropic_api_key or not model:
+    if not model or (not local_mode and not settings.anthropic_api_key):
         return None
 
     if normalized_modality == "AUTO":
@@ -254,41 +255,55 @@ Yalnızca aşağıdaki JSON biçimini döndür:
 }}
 """.strip()
 
-    client = AsyncAnthropic(api_key=settings.anthropic_api_key)
-    message = await privacy_call(client.messages.create, provider='Anthropic', call_site=__name__,
-        model=model,
-        max_tokens=1200,
-        system=(
+    system = (
             "You are a cautious medical imaging support component. Your output is "
             "assistive only, never a diagnosis, and always requires physician review."
-        ),
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "image",
-                        "source": {
-                            "type": "base64",
-                            "media_type": normalized_media_type,
-                            "data": private_media(content, normalized_media_type),
-                        },
-                    },
-                    {"type": "text", "text": prompt},
-                ],
-            }
-        ],
     )
+    if local_mode:
+        from app.infrastructure.medgemma_media import local_completion, strict_json_object
+        output = await local_completion(
+            settings, system=system, prompt=prompt,
+            content=content, media_type=normalized_media_type, max_tokens=1200,
+        )
+        payload = strict_json_object(output)
+        required = {"summary": str, "visible_text": str, "observations": list, "limitations": list}
+        if any(not isinstance(payload.get(key), kind) for key, kind in required.items()):
+            raise ValueError("MedGemma görüntü yanıtı beklenen alanları içermiyor.")
+        if not payload["summary"].strip() and not payload["visible_text"].strip():
+            raise ValueError("MedGemma görüntü yanıtında kullanılabilir içerik yok.")
+    else:
+        client = AsyncAnthropic(api_key=settings.anthropic_api_key)
+        message = await privacy_call(client.messages.create, provider='Anthropic', call_site=__name__,
+            model=model,
+            max_tokens=1200,
+            system=system,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": normalized_media_type,
+                                "data": private_media(content, normalized_media_type),
+                            },
+                        },
+                        {"type": "text", "text": prompt},
+                    ],
+                }
+            ],
+        )
 
-    text_parts = [
-        block.text
-        for block in message.content
-        if getattr(block, "type", None) == "text" and getattr(block, "text", None)
-    ]
-    if not text_parts:
-        raise ValueError("Görüntü modeli metin yanıtı döndürmedi.")
+        text_parts = [
+            block.text
+            for block in message.content
+            if getattr(block, "type", None) == "text" and getattr(block, "text", None)
+        ]
+        if not text_parts:
+            raise ValueError("Görüntü modeli metin yanıtı döndürmedi.")
 
-    payload = _extract_json("\n".join(text_parts))
+        payload = _extract_json("\n".join(text_parts))
     summary = " ".join(str(payload.get("summary") or "").split()).strip()
     observations = _string_list(payload.get("observations"), limit=6)
     limitations = _string_list(payload.get("limitations"), limit=5)
@@ -310,6 +325,10 @@ Yalnızca aşağıdaki JSON biçimini döndür:
     detected_body_part = requested_body_part or normalize_body_part(
         str(payload.get("detected_body_part") or "OTHER")
     ) or "OTHER"
+
+    if local_mode:
+        from app.infrastructure.medgemma_media import LOCAL_REVIEW_LIMITATION
+        limitations.append(LOCAL_REVIEW_LIMITATION)
 
     if not summary:
         summary = "Görüntü için tanısal olmayan AI ön incelemesi oluşturuldu; hekim doğrulaması gereklidir."

@@ -64,9 +64,14 @@ _ID_KEY_CATEGORY={'phone':'TELEFON','telephone':'TELEFON','email':'EPOSTA','addr
 _FILE_KEYS={'filename','file_name','source_file_name'}
 
 
-def _sanitize_payload(value: Any, counts: Counter, identifiers: Sequence[str], *, key: str = '', path: tuple[str,...] = ()) -> Any:
+def _sanitize_payload(value: Any, counts: Counter, identifiers: Sequence[str], *, key: str = '', path: tuple[str,...] = (), local_medgemma: bool = False) -> Any:
     if isinstance(value,PrivateMedia):
         if value.media_type=='application/pdf': data,redactions=_sanitize_pdf(value.content,identifiers)
+        elif local_medgemma:
+            # Images without printed labels (e.g. X-ray) may have no OCR tokens.
+            # Only allow a successful empty OCR result for local MedGemma; OCR
+            # errors and low-confidence tokens remain blocked, and metadata is stripped.
+            data,redactions=_sanitize_image(value.content,value.media_type,identifiers,allow_empty_ocr=True)
         else: data,redactions=_sanitize_image(value.content,value.media_type,identifiers)
         counts.update(redactions)
         encoded=base64.b64encode(data).decode('ascii')
@@ -100,10 +105,10 @@ def _sanitize_payload(value: Any, counts: Counter, identifiers: Sequence[str], *
                 # Filenames can contain identifiers without labels or patient context.
                 result[field]='document.pdf' if str(item).lower().endswith('.pdf') else 'document'
                 if item: counts['KAYIT_NO']+=1
-            else: result[field]=_sanitize_payload(item,counts,identifiers,key=lowered,path=(*path,field))
+            else: result[field]=_sanitize_payload(item,counts,identifiers,key=lowered,path=(*path,field),local_medgemma=local_medgemma)
         return result
     if isinstance(value,(list,tuple)):
-        return [_sanitize_payload(item,counts,identifiers,key=key,path=(*path,"[]")) for item in value]
+        return [_sanitize_payload(item,counts,identifiers,key=key,path=(*path,"[]"),local_medgemma=local_medgemma) for item in value]
     if isinstance(value,str):
         if key in ('image_url','file_data','data','url'):
             # A raw URL/file-id/base64 string has no local verifiable media source.
@@ -115,8 +120,8 @@ def _sanitize_payload(value: Any, counts: Counter, identifiers: Sequence[str], *
             try: parsed,end=json.JSONDecoder().raw_decode(stripped)
             except (ValueError,TypeError): parsed,end=None,0
             if isinstance(parsed,(dict,list)):
-                prefix=json.dumps(_sanitize_payload(parsed,counts,identifiers,path=('prompt',)),ensure_ascii=False,separators=(',',':'))
-                suffix=_sanitize_payload(stripped[end:],counts,identifiers,key='text') if stripped[end:] else ''
+                prefix=json.dumps(_sanitize_payload(parsed,counts,identifiers,path=('prompt',),local_medgemma=local_medgemma),ensure_ascii=False,separators=(',',':'))
+                suffix=_sanitize_payload(stripped[end:],counts,identifiers,key='text',local_medgemma=local_medgemma) if stripped[end:] else ''
                 return prefix+suffix
         if value.startswith('data:'): raise PrivacyViolation()
         result=sanitize_text(value,known_identifiers=identifiers)
@@ -135,7 +140,8 @@ def _sanitize_payload(value: Any, counts: Counter, identifiers: Sequence[str], *
 
 async def privacy_call(operation: Callable[..., Awaitable[Any]], *, provider: str, call_site: str, **payload: Any) -> Any:
     from app.core.config import get_settings
-    if getattr(get_settings(), "local_only", False) and provider != "MedGemma":
+    local_only = getattr(get_settings(), "local_only", False)
+    if local_only and provider != "MedGemma":
         # Fail closed before materializing any patient payload or invoking an SDK.
         raise PrivacyViolation()
     privacy=context.get(); counts=Counter(); blocked=True
@@ -143,7 +149,7 @@ async def privacy_call(operation: Callable[..., Awaitable[Any]], *, provider: st
         if privacy.loader is not None:
             privacy=await privacy.loader()
             context.set(privacy)
-        sanitized=await asyncio.to_thread(_sanitize_payload,payload,counts,privacy.known_identifiers)
+        sanitized=await asyncio.to_thread(_sanitize_payload,payload,counts,privacy.known_identifiers,local_medgemma=local_only and provider=="MedGemma")
         final_leak_check(json.dumps(sanitized,ensure_ascii=False),privacy.known_identifiers)
         blocked=False
     except PrivacyViolation:

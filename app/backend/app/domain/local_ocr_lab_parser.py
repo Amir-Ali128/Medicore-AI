@@ -393,3 +393,28 @@ def try_local_ocr_lab_case(
             row.get("confidence", 0.0) for row in all_rows
         ),
     }
+
+
+
+def try_local_ocr_lab_image_case(
+    *, content: bytes, file_name: str, page_number: int,
+) -> dict[str, Any] | None:
+    """Read a normalized lab page locally; no generative numeric extraction."""
+    import io
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(content)) as image:
+            if image.width * image.height > 24_000_000 or getattr(image, "n_frames", 1) != 1:
+                return None
+            pixels = np.asarray(image.convert("RGB"))
+        rows = parse_ocr_tokens_to_lab_rows(
+            _ocr_best_orientation(pixels), page_number=page_number, file_name=file_name,
+        )
+    except Exception:
+        return None
+    if len(rows) < _MIN_ACCEPTED_ROWS:
+        return None
+
+    return {"labs": rows, "warnings": ["local_ocr_lab_parser_v1", "ocr_rows_need_review"],
+            "extraction_confidence": min(row.get("confidence", 0.0) for row in rows)}

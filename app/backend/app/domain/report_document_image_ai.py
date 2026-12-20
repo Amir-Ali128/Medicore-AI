@@ -315,12 +315,13 @@ async def review_radiology_media(
         return None
 
     settings = get_settings()
-    model = (
+    local_mode = getattr(settings, "local_only", False)
+    model = settings.local_llm_model if local_mode else (
         settings.claude_vision_model
         or settings.claude_hypothesis_model
         or settings.claude_extraction_model
     )
-    if not settings.anthropic_api_key or not model:
+    if not model or (not local_mode and not settings.anthropic_api_key):
         return None
 
     modality_context = (
@@ -382,43 +383,61 @@ Yalnızca JSON döndür:
 }}
 """.strip()
 
-    client = AsyncAnthropic(api_key=settings.anthropic_api_key)
-    message = await privacy_call(client.messages.create, provider='Anthropic', call_site=__name__,
-        model=model,
-        max_tokens=2800,
-        system=(
+    system = (
             "You extract medical report documents conservatively and review medical images as a cautious "
             "radiology-assist component. For medical images, be clinically descriptive rather than merely "
             "describing the screenshot. Never invent findings, make a definitive diagnosis, prescribe treatment, "
             "or order tests. Remove direct identifiers. Return JSON only."
-        ),
-        messages=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "image",
-                        "source": {
-                            "type": "base64",
-                            "media_type": normalized_media_type,
-                            "data": private_media(content, normalized_media_type),
-                        },
-                    },
-                    {"type": "text", "text": prompt},
-                ],
-            }
-        ],
     )
+    if local_mode:
+        from app.infrastructure.medgemma_media import local_completion, strict_json_object
+        output = await local_completion(
+            settings, system=system, prompt=prompt,
+            content=content, media_type=normalized_media_type, max_tokens=2800,
+        )
+        payload = strict_json_object(output)
+        required = {"document_kind": str, "summary": str, "visible_text": str, "observations": list, "limitations": list}
+        if any(not isinstance(payload.get(key), kind) for key, kind in required.items()):
+            raise ValueError("MedGemma görüntü yanıtı beklenen alanları içermiyor.")
+        if payload["document_kind"] not in {"MEDICAL_IMAGE", "REPORT_DOCUMENT"}:
+            raise ValueError("MedGemma görüntü türünü güvenle sınıflandıramadı.")
+        if payload["document_kind"] == "REPORT_DOCUMENT" and not payload["visible_text"].strip():
+            raise ValueError("MedGemma rapor metnini okuyamadı; özet özgün metin yerine kullanılmadı.")
+        if not payload["summary"].strip() and not payload["visible_text"].strip():
+            raise ValueError("MedGemma görüntü yanıtında kullanılabilir içerik yok.")
+    else:
+        client = AsyncAnthropic(api_key=settings.anthropic_api_key)
+        message = await privacy_call(client.messages.create, provider='Anthropic', call_site=__name__,
+            model=model,
+            max_tokens=2800,
+            system=system,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": normalized_media_type,
+                                "data": private_media(content, normalized_media_type),
+                            },
+                        },
+                        {"type": "text", "text": prompt},
+                    ],
+                }
+            ],
+        )
 
-    text_parts = [
-        block.text
-        for block in message.content
-        if getattr(block, "type", None) == "text" and getattr(block, "text", None)
-    ]
-    if not text_parts:
-        raise ValueError("Görüntü modeli metin yanıtı döndürmedi.")
+        text_parts = [
+            block.text
+            for block in message.content
+            if getattr(block, "type", None) == "text" and getattr(block, "text", None)
+        ]
+        if not text_parts:
+            raise ValueError("Görüntü modeli metin yanıtı döndürmedi.")
 
-    payload = _extract_json("\n".join(text_parts))
+        payload = _extract_json("\n".join(text_parts))
     kind = _document_kind(payload.get("document_kind"))
     detected_modality = _detected_modality(payload.get("detected_modality"))
     if normalized_modality in {"XRAY", "ULTRASOUND"}:
@@ -445,6 +464,10 @@ Yalnızca JSON döndür:
 
     if not summary:
         summary = "Dosya klinik inceleme için kaydedildi; hekim doğrulaması gereklidir."
+
+    if local_mode:
+        from app.infrastructure.medgemma_media import LOCAL_REVIEW_LIMITATION
+        limitations.append(LOCAL_REVIEW_LIMITATION)
 
     return RadiologyMediaReview(
         summary=summary[:1800],

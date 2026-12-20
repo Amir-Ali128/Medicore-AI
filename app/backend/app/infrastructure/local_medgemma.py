@@ -6,6 +6,9 @@ provide already-privacy-checked clinical text through the existing gateway.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -51,15 +54,32 @@ async def complete_text(
     user_text: str,
     max_tokens: int,
     timeout: float,
+    image_data_url: str | None = None,
 ) -> LocalCompletion:
     """Request a clinician-review draft from the local, registered model."""
     endpoint = validate_local_base_url(base_url) + "/chat/completions"
     # The model server is configured with an 8192-token total context; the
     # caller limits generated tokens and must not silently trim clinical data.
     # A single user message also works with models lacking a system role.
+    message: str | list[dict] = system + "\n\nVAKA VERİSİ:\n" + user_text
+    if image_data_url is not None:
+        # The LiteRT-LM server can resolve image URLs; never let it fetch one.
+        prefix, sep, encoded = image_data_url.partition(",")
+        if not sep or not re.fullmatch(r"data:image/(jpeg|png|webp);base64", prefix):
+            raise LocalMedGemmaError("Yerel model yalnızca gömülü görüntü verisi kabul eder.")
+        if not encoded or len(encoded) > 32 * 1024 * 1024:
+            raise LocalMedGemmaError("Yerel görüntü boyut sınırı aşıldı.")
+        try:
+            base64.b64decode(encoded, validate=True)
+        except (ValueError, binascii.Error):
+            raise LocalMedGemmaError("Geçersiz görüntü kodlaması.") from None
+        message = [
+            {"type": "text", "text": message},
+            {"type": "image_url", "image_url": {"url": image_data_url}},
+        ]
     payload = {
         "model": model,
-        "messages": [{"role": "user", "content": system + "\n\nVAKA VERİSİ:\n" + user_text}],
+        "messages": [{"role": "user", "content": message}],
         "max_tokens": max_tokens,
         "stream": False,
     }

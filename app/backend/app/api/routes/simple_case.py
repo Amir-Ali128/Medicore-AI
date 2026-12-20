@@ -877,6 +877,25 @@ async def _ingest_lab_upload(file: UploadFile, media_type: str, *, rotation: int
     file_name = file.filename or ("lab.pdf" if media_type == "application/pdf" else "lab-image.png")
 
     async def extract_page(page: DocumentPage) -> dict | None:
+        if getattr(get_settings(), "local_only", False):
+            import asyncio
+            from app.domain.local_ocr_lab_parser import try_local_ocr_lab_image_case
+            if page.native_pdf is not None:
+                native = await asyncio.to_thread(
+                    try_fast_pdf_lab_case, content=page.native_pdf, media_type="application/pdf",
+                    file_name=file_name, source_type=SOURCE_FILE_UPLOAD,
+                )
+                if native and native.get("labs"):
+                    return native
+            result = await asyncio.to_thread(
+                try_local_ocr_lab_image_case, content=page.image,
+                file_name=file_name, page_number=page.number,
+            )
+            if result and result.get("labs"):
+                return result
+            return {"labs": [], "warnings": ["page_extraction_failed"],
+                    "extraction_errors": [{"reader": "LocalOCR", "code": "no_rows",
+                    "message": "Yerel OCR yeterli satır okuyamadı; elle doğrulama gerekli."}]}
         from app.domain.lab_document_normalizer import provider_document
         provider_content, provider_media_type = provider_document(page)
         if getattr(get_settings(), 'lab_cross_read_enabled', False):

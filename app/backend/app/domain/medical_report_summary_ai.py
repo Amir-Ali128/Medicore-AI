@@ -250,48 +250,62 @@ async def summarize_medical_report_text(report_text: str) -> MedicalReportReview
         raise ValueError("Klinik rapor özeti için yeterli metin yok.")
 
     settings = get_settings()
-    if not settings.openai_api_key:
+    local_mode = getattr(settings, "local_only", False)
+    if not local_mode and not settings.openai_api_key:
         return None
-    model = (settings.openai_lab_model or settings.openai_vision_model or "").strip()
+    model = settings.local_llm_model if local_mode else (settings.openai_lab_model or settings.openai_vision_model or "").strip()
     if not model:
         return None
 
-    bounded_text = text[:120_000]
-    client = AsyncOpenAI(api_key=settings.openai_api_key)
-    response = await privacy_call(client.responses.create, provider='OpenAI', call_site=__name__,
-        model=model,
-        store=False,
-        max_output_tokens=8000,
-        instructions=_INSTRUCTIONS,
-        text={
-            "format": {
-                "type": "json_schema",
-                "name": "medicore_medical_report_review_v2",
-                "strict": True,
-                "schema": _SCHEMA,
-            }
-        },
-        input=[
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "input_text",
-                        "text": (
-                            "Aşağıdaki tıbbi raporu kaynak metne sadık kalarak, "
-                            "Ana Sonuç → Teknik Bulgular → Klinik Yorum → Önemli Bulgular → "
-                            "Öneriler → Kısaca mantığıyla değerlendir:\n\n" + bounded_text
-                        ),
-                    }
-                ],
-            }
-        ],
-    )
+    if local_mode:
+        from app.infrastructure.medgemma_media import local_completion, strict_json_object
+        # No partial input for an oversized report; the local runtime also enforces its context.
+        if len(text) > 12000:
+            raise ValueError("Yerel rapor özetleme sınırı aşıldı; kısmi rapor kullanılmadı.")
+        output = await local_completion(
+            settings, system=_INSTRUCTIONS + "\nJSON schema: " + json.dumps(_SCHEMA, ensure_ascii=False),
+            prompt=text, max_tokens=2800,
+        )
+        payload = strict_json_object(output)
+        if any(key not in payload for key in _SCHEMA["required"]):
+            raise ValueError("MedGemma tıbbi rapor yanıtı eksik alan içeriyor.")
+    else:
+        bounded_text = text[:120_000]
+        client = AsyncOpenAI(api_key=settings.openai_api_key)
+        response = await privacy_call(client.responses.create, provider='OpenAI', call_site=__name__,
+            model=model,
+            store=False,
+            max_output_tokens=8000,
+            instructions=_INSTRUCTIONS,
+            text={
+                "format": {
+                    "type": "json_schema",
+                    "name": "medicore_medical_report_review_v2",
+                    "strict": True,
+                    "schema": _SCHEMA,
+                }
+            },
+            input=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": (
+                                "Aşağıdaki tıbbi raporu kaynak metne sadık kalarak, "
+                                "Ana Sonuç → Teknik Bulgular → Klinik Yorum → Önemli Bulgular → "
+                                "Öneriler → Kısaca mantığıyla değerlendir:\n\n" + bounded_text
+                            ),
+                        }
+                    ],
+                }
+            ],
+        )
 
-    output_text = str(getattr(response, "output_text", "") or "").strip()
-    if not output_text:
-        raise ValueError("Tıbbi rapor modeli boş yanıt döndürdü.")
-    payload = json.loads(output_text)
+        output_text = str(getattr(response, "output_text", "") or "").strip()
+        if not output_text:
+            raise ValueError("Tıbbi rapor modeli boş yanıt döndürdü.")
+        payload = json.loads(output_text)
     if not isinstance(payload, dict):
         raise ValueError("Tıbbi rapor modeli beklenen JSON nesnesini döndürmedi.")
 
@@ -326,8 +340,12 @@ async def summarize_medical_report_text(report_text: str) -> MedicalReportReview
         confidence = float(payload.get("confidence", 0.0) or 0.0)
     except (TypeError, ValueError):
         confidence = 0.0
-    confidence = max(0.0, min(1.0, confidence))
+    confidence = 0.0 if local_mode else max(0.0, min(1.0, confidence))
 
+    limitations = _string_list(payload.get("limitations"), limit=12)
+    if local_mode:
+        from app.infrastructure.medgemma_media import LOCAL_REVIEW_LIMITATION
+        limitations += (LOCAL_REVIEW_LIMITATION,)
     return MedicalReportReview(
         report_category=category,
         report_type=_clean(payload.get("report_type"), 180) or "Tıbbi rapor",
@@ -346,7 +364,7 @@ async def summarize_medical_report_text(report_text: str) -> MedicalReportReview
         recommendations=_string_list(payload.get("recommendations"), limit=16),
         critical_flags=_string_list(payload.get("critical_flags"), limit=12),
         comparison_text=_clean(payload.get("comparison_text"), 2200),
-        limitations=_string_list(payload.get("limitations"), limit=12),
+        limitations=limitations,
         confidence=confidence,
         model=model,
     )

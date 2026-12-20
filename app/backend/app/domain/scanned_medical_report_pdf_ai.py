@@ -155,6 +155,45 @@ async def _extract_with_anthropic_pages(
     )
 
 
+async def _extract_local_pages(content: bytes) -> ScannedMedicalReportExtraction:
+    import fitz
+    from app.infrastructure.medgemma_media import local_completion, strict_json_object
+
+    settings = get_settings()
+    pages: list[str] = []
+    warnings = ["MedGemma ile taslak metin çıkarımı; özgün belge ve tüm sayısal değerler hekimce doğrulanmalı.",
+                "Model güven skoru kalibre edilmemiştir."]
+    try:
+        with fitz.open(stream=content, filetype="pdf") as document:
+            if document.needs_pass or not 1 <= len(document) <= 10:
+                raise ScannedMedicalReportExtractionError("Yerel taranmış PDF sınırı 1–10 şifresiz sayfadır.")
+            for number, page in enumerate(document, 1):
+                scale = min(2.5, 2400 / max(page.rect.width, page.rect.height))
+                png = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False).tobytes("png")
+                output = await local_completion(
+                    settings, system=_INSTRUCTIONS,
+                    prompt=('Bu tek sayfayı kaynak metne sadık kalarak aktar. '
+                            'Yalnızca JSON: {"deidentified_text":"...", "warnings":[], "document_type":"..."}'),
+                    content=png, media_type="image/png", max_tokens=3000,
+                )
+                result = strict_json_object(output)
+                visible = result.get("deidentified_text")
+                page_warnings = result.get("warnings")
+                if not isinstance(visible, str) or len(visible.strip()) < 10 or not isinstance(page_warnings, list):
+                    raise ScannedMedicalReportExtractionError(f"Sayfa {number} yeterli metin döndürmedi; kısmi belge kullanılmadı.")
+                pages.append(f"[Sayfa {number}]\n{visible.strip()}")
+                warnings.extend(f"Sayfa {number}: {w[:300]}" for w in page_warnings if isinstance(w, str))
+    except (PrivacyViolation, ScannedMedicalReportExtractionError):
+        raise
+    except Exception:
+        raise ScannedMedicalReportExtractionError("Yerel taranmış PDF çıkarımı tamamlanamadı; kısmi belge kullanılmadı.") from None
+
+    return ScannedMedicalReportExtraction(
+        deidentified_text="\n\n".join(pages), document_type="Tıbbi rapor",
+        warnings=tuple(dict.fromkeys(warnings)), confidence=0.0, model=settings.local_llm_model,
+    )
+
+
 async def extract_scanned_medical_report_pdf(
     *,
     content: bytes,
@@ -164,6 +203,8 @@ async def extract_scanned_medical_report_pdf(
         raise ValueError("Boş PDF değerlendirilemez.")
 
     settings = get_settings()
+    if getattr(settings, "local_only", False):
+        return await _extract_local_pages(content)
     if not settings.openai_api_key:
         return None
     model = (settings.openai_lab_model or "").strip()
