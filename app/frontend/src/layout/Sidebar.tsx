@@ -28,7 +28,7 @@ export default function Sidebar() {
             M
           </div>
           <div>
-            <p className="text-base font-semibold tracking-tight text-slate-950">MediCore</p>
+            <p className="text-base font-semibold tracking-tight text-slate-950">Medicore AI V1</p>
             <p className="text-xs text-slate-400">Clinical workspace</p>
           </div>
         </a>

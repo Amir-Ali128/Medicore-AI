@@ -280,7 +280,7 @@ export default function DashboardPage() {
             </p>
 
             <h2 className="mt-3 text-3xl font-semibold text-slate-950 lg:text-4xl">
-              MediCore AI command center
+              Medicore AI V1 command center
             </h2>
 
             <p className="mt-3 max-w-3xl text-sm leading-6 text-slate-500">

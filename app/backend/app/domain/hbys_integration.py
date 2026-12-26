@@ -443,8 +443,8 @@ def diagnostic_report(*, encounter_id: str, report_text: str, model: str | None)
     return {
         "resourceType": "DiagnosticReport",
         "status": "preliminary",  # AI suggestion awaiting physician review
-        "category": [{"coding": [{"code": "AI"}], "text": "Medicore AI ön değerlendirme"}],
-        "code": {"text": "Medicore AI klinik ön değerlendirme raporu"},
+        "category": [{"coding": [{"code": "AI"}], "text": "Medicore AI V1 ön değerlendirme"}],
+        "code": {"text": "Medicore AI V1 klinik ön değerlendirme raporu"},
         "encounter": {"reference": f"Encounter/{encounter_id}"},
         "issued": datetime.now().astimezone().isoformat(),
         "conclusion": report_text,

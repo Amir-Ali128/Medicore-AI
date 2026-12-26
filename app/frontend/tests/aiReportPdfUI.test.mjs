@@ -36,7 +36,7 @@ test('PDF button exports the displayed report without AI calls, handles failures
       await act(async () => { renderer.update(React.createElement(Button, { reportText, caseId: 'case-A', protocolNo: 'CASE-001' })); });
       await act(async () => { await renderer.root.findByType('button').props.onClick(); });
       assert.equal(clicks.length, 1);
-      assert.match(clicks[0], /^MediCore_AI_Report_CASE-001_\d{4}-\d{2}-\d{2}\.pdf$/);
+      assert.match(clicks[0], /^Medicore_AI_V1_Report_CASE-001_\d{4}-\d{2}-\d{2}\.pdf$/);
       assert.equal(requests, 0);
       assert.equal(renderer.root.findByType('button').props.disabled, false);
     });

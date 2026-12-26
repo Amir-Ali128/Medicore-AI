@@ -61,8 +61,8 @@ test('markdown headings, lists, bold, italics and table cells have structured PD
 });
 
 test('filenames use the Istanbul export day and safely include a case identifier', () => {
-  assert.equal(aiReportPdfFilename({ caseId: 'CASE-001', createdAt: date }), 'MediCore_AI_Report_CASE-001_2026-10-05.pdf');
-  assert.equal(aiReportPdfFilename({ caseId: 'CASE-001', createdAt: new Date('2026-10-05T22:30:00Z') }), 'MediCore_AI_Report_CASE-001_2026-10-06.pdf');
+  assert.equal(aiReportPdfFilename({ caseId: 'CASE-001', createdAt: date }), 'Medicore_AI_V1_Report_CASE-001_2026-10-05.pdf');
+  assert.equal(aiReportPdfFilename({ caseId: 'CASE-001', createdAt: new Date('2026-10-05T22:30:00Z') }), 'Medicore_AI_V1_Report_CASE-001_2026-10-06.pdf');
   const name = aiReportPdfFilename({ caseId: '../../case\n:001', createdAt: date });
   assert.ok(!name.includes('/') && !name.includes('\n') && !name.includes(':'));
   assert.ok(aiReportPdfFilename({ createdAt: date }).includes('_Vaka_'));
@@ -87,7 +87,7 @@ test('export uses the exact existing report snapshot and never requests an AI an
       saveBlob: (blob, name) => { downloaded = { blob, name }; },
     }), true);
     assert.deepEqual(received, input);
-    assert.equal(downloaded.name, 'MediCore_AI_Report_CASE-001_2026-10-05.pdf');
+    assert.equal(downloaded.name, 'Medicore_AI_V1_Report_CASE-001_2026-10-05.pdf');
     assert.equal(requests, 0);
   } finally { globalThis.fetch = originalFetch; }
 });

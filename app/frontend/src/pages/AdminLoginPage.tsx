@@ -57,7 +57,7 @@ export default function AdminLoginPage() {
           </div>
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.22em] text-cyan-700">
-              MediCore AI
+              Medicore AI V1
             </p>
             <h1 className="mt-1 text-2xl font-semibold text-slate-950">Yönetici paneli</h1>
           </div>

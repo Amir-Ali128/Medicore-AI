@@ -20,7 +20,7 @@ export default function AdminSidebar() {
       <div className="mb-6">
         <Link
           to="/admin/analytics"
-          aria-label="MediCore AI yönetici paneli"
+          aria-label="Medicore AI V1 yönetici paneli"
           className="inline-flex rounded-lg outline-none transition hover:opacity-80 focus-visible:ring-2 focus-visible:ring-violet-500 focus-visible:ring-offset-2"
         >
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-slate-950 text-lg font-bold text-white shadow-sm">
