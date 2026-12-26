@@ -53,7 +53,7 @@ export default function HomePage() {
         <div className="grid gap-10 lg:grid-cols-[1.25fr_0.75fr] lg:items-end">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.22em] text-blue-300">
-              MediCore AI
+              Medicore AI V1
             </p>
             <h1 className="mt-4 max-w-3xl text-4xl font-semibold tracking-[-0.04em] sm:text-5xl lg:text-6xl">
               Bir vaka. Üç veri kaynağı. Tek çalışma alanı.

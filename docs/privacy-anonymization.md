@@ -1,4 +1,4 @@
-# MediCore AI — zorunlu Privacy Gateway
+# Medicore AI V1 — zorunlu Privacy Gateway
 
 Bu katman, dış AI sağlayıcısına giden **doğrudan hasta tanımlayıcılarını** yerel olarak ayıklar. `ai_privacy_mode` yalnız `strict` kabul eder; kapatma veya debug bypass seçeneği yoktur. Laboratuvar tutarlılık bayraklarının kapalı olması gizlilik katmanını kapatmaz. Tanı, tedavi, klinik eşik veya referans seçme algoritmaları değiştirilmez.
 

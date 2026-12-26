@@ -1,4 +1,4 @@
-"""Authentication routes for MediCore AI.
+"""Authentication routes for Medicore AI V1.
 
 Public individual registration uses only nickname + password. Institutional
 accounts are provisioned separately and authenticate with nickname + password.

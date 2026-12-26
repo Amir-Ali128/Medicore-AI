@@ -77,7 +77,7 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="MediCore AI API", version="1.0.0-simple", lifespan=lifespan, dependencies=[Depends(privacy_request_context)])
+app = FastAPI(title="Medicore AI V1 API", version="1.0.0-simple", lifespan=lifespan, dependencies=[Depends(privacy_request_context)])
 
 app.add_middleware(
     CORSMiddleware,

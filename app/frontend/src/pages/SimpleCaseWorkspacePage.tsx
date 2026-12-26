@@ -1157,7 +1157,7 @@ export default function SimpleCaseWorkspacePage() {
                 <div className="rounded-[28px] border border-slate-200 bg-white p-6 shadow-sm">
                   <div className="flex flex-col gap-2 border-b border-slate-100 pb-4">
                     <p className="text-xs font-semibold uppercase tracking-[0.16em] text-blue-600">
-                      MediCore Klinik Değerlendirme Raporu
+                      Medicore AI V1 Klinik Değerlendirme Raporu
                     </p>
                     <h3 className="text-xl font-semibold tracking-tight text-slate-950">
                       AI destekli hekim raporu

@@ -96,7 +96,7 @@ export default function LoginPage() {
             </div>
 
             <p className="mt-8 text-sm font-semibold uppercase tracking-[0.2em] text-blue-200">
-              MediCore AI
+              Medicore AI V1
             </p>
 
             <h1 className="mt-3 text-3xl font-semibold leading-tight">

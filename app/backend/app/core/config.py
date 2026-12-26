@@ -17,7 +17,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    """Runtime configuration for the MediCore AI backend."""
+    """Runtime configuration for the Medicore AI V1 backend."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     )
 
     # --- Application -----------------------------------------------------
-    app_name: str = "MediCore AI"
+    app_name: str = "Medicore AI V1"
     environment: str = "development"
     debug: bool = False
     ai_privacy_mode: Literal["strict"] = "strict"

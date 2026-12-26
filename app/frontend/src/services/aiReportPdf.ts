@@ -108,7 +108,7 @@ function exportDay(date: Date) {
 export function aiReportPdfFilename(input: AIReportPdfInput): string {
   const label = (input.protocolNo?.trim() || input.caseId?.trim() || 'Vaka')
     .replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 80) || 'Vaka';
-  return `MediCore_AI_Report_${label}_${exportDay(input.createdAt ?? new Date())}.pdf`;
+  return `Medicore_AI_V1_Report_${label}_${exportDay(input.createdAt ?? new Date())}.pdf`;
 }
 
 export function buildAIReportPdfDefinition(input: AIReportPdfInput): TDocumentDefinitions {
@@ -118,9 +118,9 @@ export function buildAIReportPdfDefinition(input: AIReportPdfInput): TDocumentDe
   return {
     pageSize: 'A4', pageMargins: [48, 48, 48, 48],
     defaultStyle: { font: 'Roboto', fontSize: 11, lineHeight: 1.25 },
-    info: { title: 'MediCore AI Raporu', author: 'MediCore', creationDate: createdAt },
+    info: { title: 'Medicore AI V1 Raporu', author: 'Medicore AI V1', creationDate: createdAt },
     content: [
-      { text: 'MediCore Klinik Değerlendirme Raporu', bold: true, fontSize: 18, margin: [0, 0, 0, 8] },
+      { text: 'Medicore AI V1 Klinik Değerlendirme Raporu', bold: true, fontSize: 18, margin: [0, 0, 0, 8] },
       ...(input.caseId ? [textRun(`Vaka ID: ${input.caseId}`)] : []),
       ...(input.protocolNo ? [textRun(`Protokol / Hasta No: ${input.protocolNo}`)] : []),
       { text: `PDF oluşturulma tarihi: ${date}`, fontSize: 9, color: '#64748b', margin: [0, 4, 0, 12] },
